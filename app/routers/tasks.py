@@ -1,5 +1,5 @@
 import json
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Query, Depends, HTTPException, status, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 import redis.asyncio as redis
@@ -7,7 +7,7 @@ import redis.asyncio as redis
 from app import models, schemas
 from app.database import get_db
 from app.security import get_current_user
-from app.redis_client import get_redis
+from app.redis_client import get_redis, invalidate_user_tasks_cache
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
 # Имитация тяжелой фоновой задачи (например, отправка письма или пуша)
@@ -29,7 +29,7 @@ async def create_task(
     await db.refresh(new_task) # Обновляем объект, чтобы получить сгенерированный базой id
 
     # Инвалидация (удаление) устаревшего кэша списка задач этого пользователя
-    await cache.delete(f"tasks_user_{current_user.id}")
+    await invalidate_user_tasks_cache(cache, current_user.id)
 
     # Ставим фоновую задачу: она выполнится ПОСЛЕ того, как сервер отдаст ответ клиенту
     background_tasks.add_task(
@@ -43,19 +43,32 @@ async def create_task(
 # 2. Получение всех задач с кэшированием на 60 секунд
 @router.get("/", response_model=list[schemas.TaskResponse])
 async def get_all_tasks(
+    is_done: bool | None = Query(default=None, description="Filter on done state"),
+    priority: int | None = Query(default=None, ge=1, le=5, description="Filter on priority (1-5)"),
+    limit: int = Query(default=10, ge=1, le=100, description="Number of tasks per page"),
+    offset: int = Query(default=0, ge=0, description="Number of tasks to skip"),
     db: AsyncSession = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
     cache: redis.Redis = Depends(get_redis),
 ):
-    cache_key = f"tasks_user_{current_user.id}"
+    cache_key = f"tasks_user_{current_user.id}:done={is_done}:prio={priority}:lim={limit}:off={offset}"
 
     # 1. Сначала ищем данные в Redis (Cache Hit)
     cached_tasks = await cache.get(cache_key)
     if cached_tasks:
         return json.loads(cached_tasks)
 
-    # 2. Если в кэше пусто — идем в PostgreSQL (Cache Miss)
+    # 2. Если в кэше пусто — идем в PostgreSQL (Cache Miss). Строим динамический SQL-запрос
     query = select(models.Task).filter(models.Task.owner_id == current_user.id)
+
+    if is_done is not None:
+        query = query.filter(models.Task.is_done == is_done)
+    if priority is not None:
+        query = query.filter(models.Task.priority == priority)
+
+    # Сортируем по id (чтобы порядок при пагинации не прыгал) и режем страницу
+    query = query.order_by(models.Task.id).limit(limit).offset(offset)
+
     result = await db.execute(query)
     tasks = result.scalars().all() # scalars().all() достает чистый список объектов Task
 
@@ -102,7 +115,7 @@ async def update_task(task_id: int,
     await db.refresh(task)
 
     # Инвалидация (удаление) устаревшего кэша списка задач этого пользователя
-    await cache.delete(f"tasks_user_{current_user.id}")
+    await invalidate_user_tasks_cache(cache, current_user.id)
 
     return task
 
@@ -126,6 +139,6 @@ async def delete_task(
     await db.commit()
 
     # Инвалидация (удаление) устаревшего кэша списка задач этого пользователя
-    await cache.delete(f"tasks_user_{current_user.id}")
+    await invalidate_user_tasks_cache(cache, current_user.id)
 
     return

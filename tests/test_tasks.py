@@ -51,3 +51,20 @@ async def test_user_cannot_access_others_tasks(client, auth_headers):
 
     res_delete = await client.delete(f"/tasks/{task_id}", headers=hacker_headers)
     assert res_delete.status_code == 404
+
+async def test_filter_and_pagination(client, auth_headers):
+    # Создаем 3 задачи с разными статусами и приоритетами
+    await client.post("/tasks/", json={"title": "Task 1", "is_done": False, "priority": 1}, headers=auth_headers)
+    await client.post("/tasks/", json={"title": "Task 2", "is_done": True, "priority": 2}, headers=auth_headers)
+    await client.post("/tasks/", json={"title": "Task 3", "is_done": True, "priority": 3}, headers=auth_headers)
+
+    # Проверяем фильтр is_done=True
+    res_done = await client.get("/tasks/?is_done=true", headers=auth_headers)
+    assert res_done.status_code == 200
+    assert len(res_done.json()) == 2
+
+    # Проверяем пагинацию (limit=1, offset=1 -> должна вернуться вторая задача)
+    res_page = await client.get("/tasks/?limit=1&offset=1", headers=auth_headers)
+    assert res_page.status_code == 200
+    assert len(res_page.json()) == 1
+    assert res_page.json()[0]["title"] == "Task 2"

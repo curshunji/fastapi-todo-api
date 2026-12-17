@@ -51,7 +51,7 @@ async def client_fixture(db):
     ) as ac:
         yield ac
 
-    await fake_redis.close()
+    await fake_redis.aclose()
     app.dependency_overrides.clear()
 
 @pytest.fixture(name="auth_headers")

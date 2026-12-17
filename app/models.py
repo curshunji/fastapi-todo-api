@@ -24,5 +24,5 @@ class Task(Base):
     priority = Column(Integer, default=1)
 
     # Внешний ключ на таблицу users
-    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     owner = relationship("User", back_populates="tasks")
