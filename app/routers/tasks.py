@@ -1,72 +1,87 @@
 from fastapi import Depends, HTTPException, status, APIRouter
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.orm import query
+
 from app import models, schemas
 from app.database import get_db
 from app.security import get_current_user
 
-router = APIRouter(
-    prefix="/tasks",
-    tags=["Tasks"]
-)
+router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
 @router.post("/", response_model=schemas.TaskResponse, status_code=status.HTTP_201_CREATED)
-def create_task(
+async def create_task(
     task: schemas.TaskCreate,
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
     new_task = models.Task(**task.model_dump(), owner_id=current_user.id)
-    db.add(new_task) # Добавляем в сессию
-    db.commit() # Сохраняем в PostgreSQL (аналог COMMIT в SQL)
-    db.refresh(new_task) # Обновляем объект, чтобы получить сгенерированный базой id
+    db.add(new_task) # add() не делает запрос в сеть, поэтому тут await НЕ нужен
+    await db.commit() # Сохраняем в PostgreSQL (аналог COMMIT в SQL)
+    await db.refresh(new_task) # Обновляем объект, чтобы получить сгенерированный базой id
     return new_task
 
 @router.get("/", response_model=list[schemas.TaskResponse])
-def get_all_tasks(
-    db: Session = Depends(get_db),
+async def get_all_tasks(
+    db: AsyncSession = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    return db.query(models.Task).filter(models.Task.owner_id == current_user.id).all()
+    query = select(models.Task).filter(models.Task.owner_id == current_user.id)
+    result = await db.execute(query)
+    return result.scalars().all() # scalars().all() достает чистый список объектов Task
+
 
 @router.get("/{task_id}", response_model=schemas.TaskResponse)
-def get_task(
+async def get_task(
     task_id: int,
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    task = db.query(models.Task).filter(models.Task.owner_id == current_user.id, models.Task.id == task_id).first()
+    query = select(models.Task).filter(
+        models.Task.id == task_id,
+        models.Task.owner_id == current_user.id
+    )
+    result = await db.execute(query)
+    task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     return task
 @router.put("/{task_id}", response_model=schemas.TaskResponse)
-def update_task(task_id: int,
+async def update_task(task_id: int,
     task_data: schemas.TaskCreate,
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    task = db.query(models.Task).filter(models.Task.id == task_id, models.Task.owner_id == current_user.id).first()
+    query = select(models.Task).filter(
+        models.Task.id == task_id,
+        models.Task.owner_id == current_user.id
+    )
+    result = await db.execute(query)
+    task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     for key, value in task_data.model_dump().items():
         setattr(task, key, value)
 
-    db.commit()
-    db.refresh(task)
+    await db.commit()
+    await db.refresh(task)
     return task
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_task(
+async def delete_task(
     task_id: int,
-    db: Session = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    task = db.query(models.Task).filter(models.Task.id == task_id, models.Task.owner_id == current_user.id).first()
+    query = select(models.Task).filter(
+        models.Task.id == task_id,
+        models.Task.owner_id == current_user.id
+    )
+    result = await db.execute(query)
+    task = result.scalar_one_or_none()
     if task is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
 
-    db.delete(task)
-    db.commit()
+    await db.delete(task)
+    await db.commit()
     return
-
-
-
