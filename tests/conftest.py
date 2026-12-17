@@ -3,6 +3,9 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.pool import StaticPool
 
+import fakeredis.aioredis
+from app.redis_client import get_redis
+
 from app.database import Base, get_db
 from app.main import app
 
@@ -34,7 +37,13 @@ async def client_fixture(db):
     async def override_get_db():
         yield db
 
+    # Создаем изолированный фейковый Redis в памяти на время теста
+    fake_redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    async def override_get_redis():
+        return fake_redis
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_redis] = override_get_redis
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -42,6 +51,7 @@ async def client_fixture(db):
     ) as ac:
         yield ac
 
+    await fake_redis.close()
     app.dependency_overrides.clear()
 
 @pytest.fixture(name="auth_headers")
